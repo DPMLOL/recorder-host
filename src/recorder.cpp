@@ -3,6 +3,7 @@
 #include "audio_apps.h"
 #include "protocol.h"
 #include "wall_clock.h"
+#include "wgc_border.h"
 
 #include <util/windows/window-helpers.h>
 
@@ -195,6 +196,7 @@ void Recorder::info(long long id) {
   }
   obs_data_set_array(event, "encoders", encoders);
   obs_data_set_string(event, "defaultEncoder", pick_video_encoder(nullptr));
+  obs_data_set_bool(event, "wgcBorderless", wgc_border::removable());
 
   protocol::send(event);
 }
@@ -347,8 +349,11 @@ bool Recorder::use_video_source(obs_data_t *video, const char *reason, std::stri
   OBSDataAutoRelease event = obs_data_create();
   obs_data_set_string(event, "event", "source");
   obs_data_set_string(event, "source", kind);
-  obs_data_set_string(event, "method",
-                      strcmp(kind, "game") == 0 ? "hook" : method_name(kind, obs_data_get_int(settings, "method")));
+  const char *method = strcmp(kind, "game") == 0 ? "hook" : method_name(kind, obs_data_get_int(settings, "method"));
+  obs_data_set_string(event, "method", method);
+  if (strcmp(method, "wgc") == 0) {
+    obs_data_set_bool(event, "border", !wgc_border::removable());
+  }
   obs_data_set_string(event, "reason", reason);
   if (screen) {
     obs_data_set_string(event, "monitor", obs_data_get_string(settings, "monitor_id"));

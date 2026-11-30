@@ -29,7 +29,7 @@ Commands (`id` is echoed back on replies and errors):
 
 | cmd | params | reply |
 |---|---|---|
-| `info` | – | `info {obsVersion, inputs, outputs, encoders, defaultEncoder}` (inputs/outputs = Windows endpoint ids + names) |
+| `info` | – | `info {obsVersion, inputs, outputs, encoders, defaultEncoder, wgcBorderless}` (inputs/outputs = Windows endpoint ids + names; `wgcBorderless`: Windows lets WGC capture without its yellow border) |
 | `audio_apps` | – | `audio_apps {apps: [{executable, pid, active}]}`: apps with an audio session on any output |
 | `monitor` | `audio` | `monitoring`: opens the tracks with meters, writes nothing (the settings mixer) |
 | `start` | `output: {segments: {directory, prefix, seconds}, vod?}`, `video`, `audio` | `starting {encoder, path, vod, width, height, fps, tracks}` |
@@ -70,7 +70,7 @@ segment can be longer than `seconds`.
 returns — no remux. If it cannot start, a `warning` is sent and the ring still records.
 
 Other events: `ready`, `started`, `source {source, method: "hook" | "wgc" | "dxgi" | "bitblt", reason: "start" |
-"hook_timeout" | "requested", monitor?}` (each time a source goes on screen), `masked {masked}` (screen capture hidden or
+"hook_timeout" | "requested", monitor?, border?}` (each time a source goes on screen; `border` with WGC only, true when Windows still draws the yellow border), `masked {masked}` (screen capture hidden or
 shown), `stalled {stalled}` (screen capture delivering no frame, or again), `hook_timeout {fallback}`, `hooked {title, class, executable}`, `unhooked`, `levels {levels: {trackId: peakDb}}`
 (4x/s while tracks are open), `output_stopped {output, code, error?}` (a non-zero code outside `stop` means the output
 died), `anchor`, `warning {message}`, `error {cmd, id, message}`.
