@@ -22,6 +22,11 @@ target_compile_features(recorder-host PRIVATE cxx_std_20)
 target_compile_definitions(recorder-host PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(recorder-host PRIVATE OBS::libobs)
 
+add_executable(capture-rules-test tests/capture_rules_test.cpp)
+target_compile_features(capture-rules-test PRIVATE cxx_std_20)
+enable_testing()
+add_test(NAME capture-rules COMMAND capture-rules-test)
+
 # The host must sit next to obs.dll so libobs finds its plugins and data through its default relative paths.
 install(TARGETS recorder-host RUNTIME DESTINATION bin/64bit)
 install(FILES $<TARGET_PDB_FILE:recorder-host> DESTINATION bin/64bit OPTIONAL)

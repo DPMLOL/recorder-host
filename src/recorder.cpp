@@ -35,15 +35,48 @@ bool encoder_registered(const char *id) {
   return false;
 }
 
-// Reads the first value of a list property, e.g. the first monitor of monitor_capture.
-std::string first_list_value(const char *source_id, const char *property) {
-  obs_properties_t *props = obs_get_source_properties(source_id);
-  std::string value;
-  if (obs_property_t *p = obs_properties_get(props, property); p && obs_property_list_item_count(p) > 0) {
-    value = obs_property_list_item_string(p, 0);
+// win-capture's method values: monitor_capture is 1 = DXGI, 2 = WGC; window_capture is 1 = BitBlt, 2 = WGC.
+constexpr long long kMethodAuto = 0;
+constexpr long long kMethodWgc = 2;
+constexpr long long kMethodDxgi = 1;
+constexpr double kWindowLookupIntervalS = 1.0;
+
+double now_ms() {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Window handles cross the protocol as signed 64-bit integers, like the app holds them.
+HWND to_hwnd(long long value) {
+  return reinterpret_cast<HWND>(static_cast<intptr_t>(value));
+}
+
+HWND find_game_window() {
+  return FindWindowW(L"RiotWindowClass", nullptr);
+}
+
+// monitor_capture matches its monitor_id against the GDI device name (\\.\DISPLAYn) when the interface name does
+// not match, and that lookup needs no EnumDisplayDevices call, which fails on some drivers.
+std::string monitor_device(HWND game, long long monitor_handle) {
+  HMONITOR monitor = nullptr;
+  if (game && IsWindow(game) && !IsIconic(game)) {
+    monitor = MonitorFromWindow(game, MONITOR_DEFAULTTONULL);
   }
-  obs_properties_destroy(props);
-  return value;
+  if (!monitor && monitor_handle) {
+    monitor = reinterpret_cast<HMONITOR>(static_cast<intptr_t>(monitor_handle));
+  }
+  if (!monitor) {
+    monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  }
+  MONITORINFOEXA info{};
+  info.cbSize = sizeof(info);
+  return GetMonitorInfoA(monitor, &info) ? info.szDevice : "";
+}
+
+const char *method_name(const char *source, long long method) {
+  if (method == kMethodWgc) {
+    return "wgc";
+  }
+  return strcmp(source, "monitor") == 0 ? "dxgi" : "bitblt";
 }
 
 void append_devices(obs_data_t *target, const char *key, const char *source_id) {
@@ -134,6 +167,8 @@ void Recorder::handle(obs_data_t *command) {
     loudness(id, command);
   } else if (strcmp(cmd, "audio_apps") == 0) {
     audio_apps(id);
+  } else if (strcmp(cmd, "set_source") == 0) {
+    set_source(id, command);
   } else {
     protocol::send_error(cmd, id, "unknown command");
   }
@@ -210,23 +245,42 @@ const char *Recorder::pick_video_encoder(const char *requested) {
 
 obs_source_t *Recorder::create_video_source(obs_data_t *video, std::string &error) {
   const char *kind = obs_data_get_string(video, "source");
+  const char *window = obs_data_get_string(video, "window");
+  const bool monitor = strcmp(kind, "monitor") == 0;
 
-  if (strcmp(kind, "monitor") == 0) {
-    const std::string monitor = first_list_value("monitor_capture", "monitor_id");
-    if (monitor.empty()) {
-      error = "no monitor found";
+  if (monitor || strcmp(kind, "window") == 0) {
+    const long long method = obs_data_has_user_value(video, "method") ? obs_data_get_int(video, "method")
+                             : monitor                                ? kMethodDxgi
+                                                                      : kMethodWgc;
+    // Never auto: it can pick WGC on a hybrid laptop, and WGC draws a yellow border on Windows 10.
+    if (method == kMethodAuto || (method != kMethodDxgi && method != kMethodWgc)) {
+      error = "video.method must be 1 or 2";
       return nullptr;
     }
     OBSDataAutoRelease settings = obs_data_create();
-    obs_data_set_string(settings, "monitor_id", monitor.c_str());
-    obs_data_set_bool(settings, "capture_cursor", false);
-    if (obs_data_has_user_value(video, "method")) {
-      obs_data_set_int(settings, "method", obs_data_get_int(video, "method"));
+    obs_data_set_int(settings, "method", method);
+    if (monitor) {
+      const std::string device =
+          monitor_device(to_hwnd(obs_data_get_int(video, "hwnd")), obs_data_get_int(video, "monitor"));
+      if (device.empty()) {
+        error = "no monitor found";
+        return nullptr;
+      }
+      obs_data_set_string(settings, "monitor_id", device.c_str());
+      obs_data_set_bool(settings, "capture_cursor", true);
+      return obs_source_create("monitor_capture", "monitor", settings, nullptr);
     }
-    return obs_source_create("monitor_capture", "monitor", settings, nullptr);
+    obs_data_set_string(settings, "window", *window ? window : kLeagueWindow);
+    obs_data_set_int(settings, "priority", WINDOW_PRIORITY_EXE);
+    obs_data_set_bool(settings, "cursor", true);
+    obs_data_set_bool(settings, "client_area", true);
+    return obs_source_create("window_capture", "window", settings, nullptr);
   }
 
-  const char *window = obs_data_get_string(video, "window");
+  if (*kind && strcmp(kind, "game") != 0) {
+    error = std::string("unknown video.source: ") + kind;
+    return nullptr;
+  }
   OBSDataAutoRelease settings = obs_data_create();
   obs_data_set_string(settings, "capture_mode", "window");
   obs_data_set_string(settings, "window", *window ? window : kLeagueWindow);
@@ -235,6 +289,151 @@ obs_source_t *Recorder::create_video_source(obs_data_t *video, std::string &erro
   obs_data_set_bool(settings, "capture_cursor", false);
   obs_data_set_bool(settings, "capture_overlays", false);
   return obs_source_create("game_capture", "game", settings, nullptr);
+}
+
+// Puts a new video source on screen, at start or while recording: the outputs keep running, so the replay has
+// no cut. The source goes into a scene of its own, hidden before that scene is shown when it captures the screen,
+// so no desktop frame can be drawn before the focus rule decides.
+bool Recorder::use_video_source(obs_data_t *video, const char *reason, std::string &error) {
+  OBSSourceAutoRelease source = create_video_source(video, error);
+  if (!source) {
+    return false;
+  }
+
+  stop_masking();
+  hooked_.Disconnect();
+  unhooked_.Disconnect();
+  ever_hooked_ = false;
+  hook_timeout_ms_ = 0;
+  fallback_video_ = nullptr;
+
+  OBSSceneAutoRelease scene = obs_scene_create_private("dpm");
+  obs_sceneitem_t *item = obs_scene_add(scene, source);
+  vec2 bounds;
+  vec2_set(&bounds, (float)width_, (float)height_);
+  obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
+  obs_sceneitem_set_bounds(item, &bounds);
+
+  const char *id = obs_source_get_id(source);
+  const bool screen = strcmp(id, "monitor_capture") == 0;
+  if (screen) {
+    const long long hwnd = obs_data_get_int(video, "hwnd");
+    game_window_ = hwnd ? to_hwnd(hwnd) : find_game_window();
+    window_lookup_s_ = 0;
+    gate_ = {};
+    obs_sceneitem_set_visible(item, false);
+  } else if (strcmp(id, "game_capture") == 0) {
+    signal_handler_t *sh = obs_source_get_signal_handler(source);
+    hooked_.Connect(sh, "hooked", on_hooked, this);
+    unhooked_.Connect(sh, "unhooked", on_unhooked, this);
+    hook_started_ms_ = now_ms();
+    hook_timeout_ms_ = obs_data_get_double(video, "hookTimeoutSec") * 1000.0;
+    fallback_video_ = obs_data_get_obj(video, "fallback");
+  }
+
+  obs_set_output_source(0, obs_scene_get_source(scene));
+  scene_ = std::move(scene);
+  video_source_ = std::move(source);
+  video_item_ = item;
+  if (screen) {
+    masking_ = true;
+    obs_add_tick_callback(on_mask_tick, this);
+  }
+
+  const char *kind = screen ? "monitor" : strcmp(id, "window_capture") == 0 ? "window" : "game";
+  OBSDataAutoRelease settings = obs_source_get_settings(video_source_);
+  OBSDataAutoRelease event = obs_data_create();
+  obs_data_set_string(event, "event", "source");
+  obs_data_set_string(event, "source", kind);
+  obs_data_set_string(event, "method",
+                      strcmp(kind, "game") == 0 ? "hook" : method_name(kind, obs_data_get_int(settings, "method")));
+  obs_data_set_string(event, "reason", reason);
+  if (screen) {
+    obs_data_set_string(event, "monitor", obs_data_get_string(settings, "monitor_id"));
+  }
+  protocol::send(event);
+  if (screen) {
+    OBSDataAutoRelease masked = obs_data_create();
+    obs_data_set_string(masked, "event", "masked");
+    obs_data_set_bool(masked, "masked", true);
+    protocol::send(masked);
+  }
+  return true;
+}
+
+void Recorder::stop_masking() {
+  if (masking_) {
+    // Returns once no tick is running it: the command thread owns the masking state again.
+    obs_remove_tick_callback(on_mask_tick, this);
+    masking_ = false;
+  }
+  game_window_ = nullptr;
+}
+
+// Runs on the graphics thread before sources tick and render, so hiding here hides this very frame.
+void Recorder::on_mask_tick(void *param, float seconds) {
+  auto *self = static_cast<Recorder *>(param);
+  if (!self->game_window_ || !IsWindow(self->game_window_)) {
+    self->window_lookup_s_ += seconds;
+    if (self->window_lookup_s_ >= kWindowLookupIntervalS) {
+      self->window_lookup_s_ = 0;
+      self->game_window_ = find_game_window();
+    }
+  }
+  const HWND game = self->game_window_;
+  // No game window known counts as "not in front": when in doubt, show nothing.
+  const bool in_front = game && GetForegroundWindow() == game && !IsIconic(game);
+  const bool was_shown = self->gate_.shown();
+  const bool shown = self->gate_.update(in_front, now_ms());
+  if (shown == was_shown) {
+    return;
+  }
+  obs_sceneitem_set_visible(self->video_item_, shown);
+  OBSDataAutoRelease event = obs_data_create();
+  obs_data_set_string(event, "event", "masked");
+  obs_data_set_bool(event, "masked", !shown);
+  protocol::send(event);
+}
+
+void Recorder::set_source(long long id, obs_data_t *params) {
+  if (!scene_) {
+    protocol::send_error("set_source", id, "not recording");
+    return;
+  }
+  OBSDataAutoRelease video = obs_data_get_obj(params, "video");
+  std::string error;
+  if (!video || !use_video_source(video, "requested", error)) {
+    protocol::send_error("set_source", id, error.empty() ? "missing video" : error);
+    return;
+  }
+  OBSDataAutoRelease event = obs_data_create();
+  obs_data_set_string(event, "event", "ok");
+  obs_data_set_int(event, "id", id);
+  protocol::send(event);
+}
+
+void Recorder::poll() {
+  if (!video_source_ ||
+      !capture_rules::hook_expired(ever_hooked_, hook_started_ms_, now_ms(), hook_timeout_ms_)) {
+    return;
+  }
+  hook_timeout_ms_ = 0;
+  obs_data_t *fallback = fallback_video_;
+  obs_data_addref(fallback);
+  OBSDataAutoRelease owned(fallback);
+
+  OBSDataAutoRelease event = obs_data_create();
+  obs_data_set_string(event, "event", "hook_timeout");
+  obs_data_set_bool(event, "fallback", fallback != nullptr);
+  protocol::send(event);
+
+  std::string error;
+  if (fallback && !use_video_source(fallback, "hook_timeout", error)) {
+    OBSDataAutoRelease warning = obs_data_create();
+    obs_data_set_string(warning, "event", "warning");
+    obs_data_set_string(warning, "message", ("fallback source failed: " + error).c_str());
+    protocol::send(warning);
+  }
 }
 
 bool Recorder::recording() const {
@@ -319,24 +518,11 @@ void Recorder::start(long long id, obs_data_t *params) {
   }
 
   std::string error;
-  video_source_ = create_video_source(video, error);
-  if (!video_source_) {
+  if (!use_video_source(video, "start", error)) {
     protocol::send_error("start", id, error.empty() ? "video source creation failed" : error);
+    release_session();
     return;
   }
-  if (strcmp(obs_source_get_id(video_source_), "game_capture") == 0) {
-    signal_handler_t *sh = obs_source_get_signal_handler(video_source_);
-    hooked_.Connect(sh, "hooked", on_hooked, this);
-    unhooked_.Connect(sh, "unhooked", on_unhooked, this);
-  }
-
-  scene_ = obs_scene_create_private("dpm");
-  obs_sceneitem_t *item = obs_scene_add(scene_, video_source_);
-  vec2 bounds;
-  vec2_set(&bounds, (float)width_, (float)height_);
-  obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
-  obs_sceneitem_set_bounds(item, &bounds);
-  obs_set_output_source(0, obs_scene_get_source(scene_));
 
   // Recording replaces any mixer monitoring: the same sources would be opened twice.
   OBSDataArrayAutoRelease tracks = obs_data_get_array(params, "audio");
@@ -501,6 +687,10 @@ void Recorder::audio_apps(long long id) {
 }
 
 void Recorder::release_session() {
+  stop_masking();
+  video_item_ = nullptr;
+  hook_timeout_ms_ = 0;
+  fallback_video_ = nullptr;
   file_changed_.Disconnect();
   hooked_.Disconnect();
   unhooked_.Disconnect();
@@ -614,7 +804,8 @@ void Recorder::on_output_stop(void *param, calldata_t *cd) {
   stop_cv.notify_all();
 }
 
-void Recorder::on_hooked(void *, calldata_t *cd) {
+void Recorder::on_hooked(void *param, calldata_t *cd) {
+  static_cast<Recorder *>(param)->ever_hooked_ = true;
   OBSDataAutoRelease event = obs_data_create();
   obs_data_set_string(event, "event", "hooked");
   obs_data_set_string(event, "title", calldata_string(cd, "title"));

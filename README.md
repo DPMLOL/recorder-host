@@ -35,11 +35,22 @@ Commands (`id` is echoed back on replies and errors):
 | `start` | `output: {segments: {directory, prefix, seconds}, vod?}`, `video`, `audio` | `starting {encoder, path, vod, width, height, fps, tracks}` |
 | `set_volume` | `track`, `volume` (0–2) | `ok` |
 | `loudness` | `sinceWallMs` | `loudness {loudnessLufs?, peakDb?}` of the mix since then |
+| `set_source` | `video` (source fields only) | `ok`: swaps the video source while recording, outputs keep running |
 | `stop` | – | `stopped {vod, loudnessLufs?, peakDb?}` once every output is closed |
 | `shutdown` | – | – |
 
-`video: {source: "game" | "monitor", window?, width?, height?, fps?, bitrateKbps?, encoder?}`; `window` uses OBS's
-`title:class:exe` form and defaults to League's game window.
+`video: {source, width?, height?, fps?, bitrateKbps?, encoder?, …}`, where `source` is one of:
+
+- `game` (default): game_capture, the hook. `window?` in OBS's `title:class:exe` form, defaults to League's game window.
+  `hookTimeoutSec?` caps the wait for a first hook: past it the host sends `hook_timeout {fallback}` and switches to
+  `fallback?` (another `video` object), without stopping the outputs. Without a budget it waits forever.
+- `window`: window_capture of `window?` (same form and default), cursor included. `method?` 2 = WGC (default), 1 = BitBlt.
+- `monitor`: monitor_capture of the monitor holding `hwnd?` (the game window, signed 64-bit), else `monitor?` (an
+  HMONITOR, signed 64-bit), else the primary one. `method?` 1 = DXGI (default), 2 = WGC. Cursor included.
+  The screen is shown only while `hwnd` (or, without it, League's window) is in front and not minimized, and only 400 ms
+  after it came back; otherwise the frame is black and the capture is stopped. An unknown window counts as not in front.
+
+`method` 0 (OBS's "auto") is refused: it can pick WGC on a hybrid laptop, and WGC draws a yellow border on Windows 10.
 
 `audio: [{id, kind: "process", executable | window} | {id, kind: "input", deviceId}, volume?, mono?]`, 5 at most.
 A process track captures the app's process tree wherever it plays (WASAPI process loopback). Inputs are downmixed to mono
@@ -55,7 +66,9 @@ segment can be longer than `seconds`.
 `vod` is a path for a Hybrid MP4 written as the game plays: readable even after a crash, and complete the moment `stop`
 returns — no remux. If it cannot start, a `warning` is sent and the ring still records.
 
-Other events: `ready`, `started`, `hooked {title, class, executable}`, `unhooked`, `levels {levels: {trackId: peakDb}}`
+Other events: `ready`, `started`, `source {source, method: "hook" | "wgc" | "dxgi" | "bitblt", reason: "start" |
+"hook_timeout" | "requested", monitor?}` (each time a source goes on screen), `masked {masked}` (screen capture hidden or
+shown), `hook_timeout {fallback}`, `hooked {title, class, executable}`, `unhooked`, `levels {levels: {trackId: peakDb}}`
 (4x/s while tracks are open), `output_stopped {output, code, error?}` (a non-zero code outside `stop` means the output
 died), `anchor`, `warning {message}`, `error {cmd, id, message}`.
 
