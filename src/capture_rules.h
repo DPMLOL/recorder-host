@@ -35,4 +35,55 @@ inline bool hook_expired(bool ever_hooked, double started_ms, double now_ms, dou
   return !ever_hooked && timeout_ms > 0 && now_ms - started_ms >= timeout_ms;
 }
 
+// After a screen wakes up, desktop duplication can deliver no frame at all until the display mode changes,
+// and records black without an error. A game on screen always delivers frames, so none for kStallAfterMs is a stall.
+constexpr double kStallAfterMs = 3000;
+constexpr double kStallRetryMs = 5000;
+
+class StallWatch {
+ public:
+  enum class Action { none, stalled, retry, recovered };
+
+  // shown: the capture is on screen (not masked). has_image: it delivered a frame since it was last shown.
+  Action update(bool shown, bool has_image, double now_ms) {
+    if (!shown) {
+      waiting_since_ms_ = -1;
+      return Action::none;
+    }
+    if (has_image) {
+      waiting_since_ms_ = -1;
+      if (stalled_) {
+        stalled_ = false;
+        return Action::recovered;
+      }
+      return Action::none;
+    }
+    if (waiting_since_ms_ < 0) {
+      waiting_since_ms_ = now_ms;
+      last_try_ms_ = now_ms;
+      return Action::none;
+    }
+    if (!stalled_) {
+      if (now_ms - waiting_since_ms_ < kStallAfterMs) {
+        return Action::none;
+      }
+      stalled_ = true;
+      last_try_ms_ = now_ms;
+      return Action::stalled;
+    }
+    if (now_ms - last_try_ms_ < kStallRetryMs) {
+      return Action::none;
+    }
+    last_try_ms_ = now_ms;
+    return Action::retry;
+  }
+
+  bool stalled() const { return stalled_; }
+
+ private:
+  bool stalled_ = false;
+  double waiting_since_ms_ = -1;
+  double last_try_ms_ = 0;
+};
+
 }  // namespace capture_rules

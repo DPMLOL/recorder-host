@@ -321,6 +321,8 @@ bool Recorder::use_video_source(obs_data_t *video, const char *reason, std::stri
     game_window_ = hwnd ? to_hwnd(hwnd) : find_game_window();
     window_lookup_s_ = 0;
     gate_ = {};
+    stall_ = {};
+    retry_hidden_ = false;
     obs_sceneitem_set_visible(item, false);
   } else if (strcmp(id, "game_capture") == 0) {
     signal_handler_t *sh = obs_source_get_signal_handler(source);
@@ -383,16 +385,42 @@ void Recorder::on_mask_tick(void *param, float seconds) {
   const HWND game = self->game_window_;
   // No game window known counts as "not in front": when in doubt, show nothing.
   const bool in_front = game && GetForegroundWindow() == game && !IsIconic(game);
+  const double now = now_ms();
   const bool was_shown = self->gate_.shown();
-  const bool shown = self->gate_.update(in_front, now_ms());
-  if (shown == was_shown) {
-    return;
+  const bool shown = self->gate_.update(in_front, now);
+  if (shown != was_shown) {
+    OBSDataAutoRelease event = obs_data_create();
+    obs_data_set_string(event, "event", "masked");
+    obs_data_set_bool(event, "masked", !shown);
+    protocol::send(event);
   }
-  obs_sceneitem_set_visible(self->video_item_, shown);
-  OBSDataAutoRelease event = obs_data_create();
-  obs_data_set_string(event, "event", "masked");
-  obs_data_set_bool(event, "masked", !shown);
-  protocol::send(event);
+
+  // A retry hides the source for one tick: OBS then drops the duplication and recreates it when shown again.
+  bool visible = shown;
+  if (self->retry_hidden_) {
+    self->retry_hidden_ = false;
+  } else {
+    const bool has_image = obs_source_get_width(self->video_source_) > 0;
+    switch (self->stall_.update(shown, has_image, now)) {
+      case capture_rules::StallWatch::Action::stalled:
+      case capture_rules::StallWatch::Action::recovered: {
+        OBSDataAutoRelease event = obs_data_create();
+        obs_data_set_string(event, "event", "stalled");
+        obs_data_set_bool(event, "stalled", self->stall_.stalled());
+        protocol::send(event);
+        break;
+      }
+      case capture_rules::StallWatch::Action::retry:
+        visible = false;
+        self->retry_hidden_ = true;
+        break;
+      case capture_rules::StallWatch::Action::none:
+        break;
+    }
+  }
+  if (visible != obs_sceneitem_visible(self->video_item_)) {
+    obs_sceneitem_set_visible(self->video_item_, visible);
+  }
 }
 
 void Recorder::set_source(long long id, obs_data_t *params) {

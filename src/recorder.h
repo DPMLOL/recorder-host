@@ -71,6 +71,8 @@ class Recorder {
   bool masking_ = false;
   double window_lookup_s_ = 0;
   capture_rules::FocusGate gate_;
+  capture_rules::StallWatch stall_;
+  bool retry_hidden_ = false;
 
   // game_capture's hook budget, and the source that replaces it once spent.
   std::atomic<bool> ever_hooked_ = false;

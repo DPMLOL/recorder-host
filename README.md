@@ -49,6 +49,9 @@ Commands (`id` is echoed back on replies and errors):
   HMONITOR, signed 64-bit), else the primary one. `method?` 1 = DXGI (default), 2 = WGC. Cursor included.
   The screen is shown only while `hwnd` (or, without it, League's window) is in front and not minimized, and only 400 ms
   after it came back; otherwise the frame is black and the capture is stopped. An unknown window counts as not in front.
+  Shown without any frame for 3 s is a stall (desktop duplication can deliver nothing after a screen wakes up, until
+  the display mode changes): the host sends `stalled {stalled: true}`, recreates the capture every 5 s, and sends
+  `stalled {stalled: false}` once a frame arrives.
 
 `method` 0 (OBS's "auto") is refused: it can pick WGC on a hybrid laptop, and WGC draws a yellow border on Windows 10.
 
@@ -68,7 +71,7 @@ returns — no remux. If it cannot start, a `warning` is sent and the ring still
 
 Other events: `ready`, `started`, `source {source, method: "hook" | "wgc" | "dxgi" | "bitblt", reason: "start" |
 "hook_timeout" | "requested", monitor?}` (each time a source goes on screen), `masked {masked}` (screen capture hidden or
-shown), `hook_timeout {fallback}`, `hooked {title, class, executable}`, `unhooked`, `levels {levels: {trackId: peakDb}}`
+shown), `stalled {stalled}` (screen capture delivering no frame, or again), `hook_timeout {fallback}`, `hooked {title, class, executable}`, `unhooked`, `levels {levels: {trackId: peakDb}}`
 (4x/s while tracks are open), `output_stopped {output, code, error?}` (a non-zero code outside `stop` means the output
 died), `anchor`, `warning {message}`, `error {cmd, id, message}`.
 
