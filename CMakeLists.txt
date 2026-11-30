@@ -15,6 +15,8 @@ add_executable(recorder-host
   src/protocol.cpp
   src/recorder.cpp
   src/wall_clock.cpp
+  # Per-monitor DPI awareness: desktop duplication refuses an unaware process (DXGI_ERROR_UNSUPPORTED).
+  src/recorder-host.manifest
 )
 target_compile_features(recorder-host PRIVATE cxx_std_20)
 target_compile_definitions(recorder-host PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
