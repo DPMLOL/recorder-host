@@ -23,7 +23,7 @@ frontend/browser/websocket/scripting, builds the host, then copies the obs-deps 
 ## Protocol
 
 One JSON object per line. stdout carries only protocol lines; libobs logs go to stderr
-(`RECORDER_HOST_DEBUG=1` adds debug logs). Closing stdin shuts the host down.
+(`RECORDER_HOST_DEBUG=1` adds debug logs; tests only: `RECORDER_HOST_ADAPTER=n` renders on GPU n). Closing stdin shuts the host down.
 
 Commands (`id` is echoed back on replies and errors):
 
@@ -52,6 +52,9 @@ Commands (`id` is echoed back on replies and errors):
   Shown without any frame for 3 s is a stall (desktop duplication can deliver nothing after a screen wakes up, until
   the display mode changes): the host sends `stalled {stalled: true}`, recreates the capture every 5 s, and sends
   `stalled {stalled: false}` once a frame arrives.
+  OBS duplicates only from its render GPU. When that GPU does not drive the screen, or Windows refuses it (hybrid PCs,
+  887A0004), the host duplicates on the GPU that drives the screen and copies frames through the CPU, capped at the
+  recording frame rate (about half a core at 3440x1440): `source` then carries `copy: true, refusal`.
 
 `method` 0 (OBS's "auto") is refused: it can pick WGC on a hybrid laptop, and WGC draws a yellow border on Windows 10.
 
@@ -70,7 +73,7 @@ segment can be longer than `seconds`.
 returns — no remux. If it cannot start, a `warning` is sent and the ring still records.
 
 Other events: `ready`, `started`, `source {source, method: "hook" | "wgc" | "dxgi" | "bitblt", reason: "start" |
-"hook_timeout" | "requested", monitor?, border?}` (each time a source goes on screen; `border` with WGC only, true when Windows still draws the yellow border), `masked {masked}` (screen capture hidden or
+"hook_timeout" | "requested", monitor?, border?, copy?, refusal?}` (each time a source goes on screen; `border` with WGC only, true when Windows still draws the yellow border), `masked {masked}` (screen capture hidden or
 shown), `stalled {stalled}` (screen capture delivering no frame, or again), `hook_timeout {fallback}`, `hooked {title, class, executable}`, `unhooked`, `levels {levels: {trackId: peakDb}}`
 (4x/s while tracks are open), `output_stopped {output, code, error?}` (a non-zero code outside `stop` means the output
 died), `anchor`, `warning {message}`, `error {cmd, id, message}`.

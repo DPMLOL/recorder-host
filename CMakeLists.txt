@@ -13,6 +13,7 @@ add_executable(recorder-host
   src/loudness.cpp
   src/main.cpp
   src/protocol.cpp
+  src/screen_capture.cpp
   src/recorder.cpp
   src/wall_clock.cpp
   src/wgc_border.cpp
@@ -21,7 +22,7 @@ add_executable(recorder-host
 )
 target_compile_features(recorder-host PRIVATE cxx_std_20)
 target_compile_definitions(recorder-host PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(recorder-host PRIVATE OBS::libobs windowsapp)
+target_link_libraries(recorder-host PRIVATE OBS::libobs windowsapp d3d11 dxgi)
 
 add_executable(capture-rules-test tests/capture_rules_test.cpp)
 target_compile_features(capture-rules-test PRIVATE cxx_std_20)

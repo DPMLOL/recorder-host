@@ -4,7 +4,7 @@
 // while it stays in front, and `window` captures that window alone.
 // Env: HOST_EXE (default build\obs-install\bin\64bit\recorder-host.exe), FFMPEG (default: ffmpeg on PATH),
 //      PROBE_EXPECT=black to require black segments (e.g. focus moved away for the whole run),
-//      PROBE_SECONDS to record longer than 9 s (time to alt-tab by hand).
+//      PROBE_SECONDS to record longer than 9 s (time to alt-tab by hand), PROBE_ENCODER to pick the encoder.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -53,7 +53,7 @@ h.stdout.on('data', (d) => {
         cmd: 'start',
         id: 1,
         output: { segments: { directory: outDir, prefix: 'seg', seconds: 2 } },
-        video: { source, method: Number(method), hwnd: fg.hwnd, window: fg.window, width: 1920, height: 1080, fps: 60, bitrateKbps: 12000 },
+        video: { source, method: Number(method), hwnd: fg.hwnd, window: fg.window, width: 1920, height: 1080, fps: 60, bitrateKbps: 12000, encoder: process.env.PROBE_ENCODER },
         audio: [],
       });
     }

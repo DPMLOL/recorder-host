@@ -2,6 +2,7 @@
 
 #include "audio_apps.h"
 #include "protocol.h"
+#include "screen_capture.h"
 #include "wall_clock.h"
 #include "wgc_border.h"
 
@@ -55,9 +56,8 @@ HWND find_game_window() {
   return FindWindowW(L"RiotWindowClass", nullptr);
 }
 
-// monitor_capture matches its monitor_id against the GDI device name (\\.\DISPLAYn) when the interface name does
-// not match, and that lookup needs no EnumDisplayDevices call, which fails on some drivers.
-std::string monitor_device(HWND game, long long monitor_handle) {
+// The screen holding the game, else the one the app named, else the primary one.
+HMONITOR pick_monitor(HWND game, long long monitor_handle) {
   HMONITOR monitor = nullptr;
   if (game && IsWindow(game) && !IsIconic(game)) {
     monitor = MonitorFromWindow(game, MONITOR_DEFAULTTONULL);
@@ -68,6 +68,12 @@ std::string monitor_device(HWND game, long long monitor_handle) {
   if (!monitor) {
     monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
   }
+  return monitor;
+}
+
+// monitor_capture matches its monitor_id against the GDI device name (\\.\DISPLAYn) when the interface name does
+// not match, and that lookup needs no EnumDisplayDevices call, which fails on some drivers.
+std::string gdi_name(HMONITOR monitor) {
   MONITORINFOEXA info{};
   info.cbSize = sizeof(info);
   return GetMonitorInfoA(monitor, &info) ? info.szDevice : "";
@@ -113,6 +119,7 @@ bool Recorder::init() {
     blog(LOG_ERROR, "obs_startup failed");
     return false;
   }
+  screen_capture::register_source();
 
   obs_audio_info audio{};
   audio.samples_per_sec = 48000;
@@ -215,7 +222,9 @@ bool Recorder::reset_video(uint32_t width, uint32_t height, uint32_t fps) {
   video.output_format = VIDEO_FORMAT_NV12;
   video.colorspace = VIDEO_CS_709;
   video.range = VIDEO_RANGE_PARTIAL;
-  video.adapter = 0;
+  // Tests only: renders on another GPU, e.g. to reproduce a screen driven by a GPU OBS does not render on.
+  const char *adapter = getenv("RECORDER_HOST_ADAPTER");
+  video.adapter = adapter ? static_cast<uint32_t>(atoi(adapter)) : 0;
   video.gpu_conversion = true;
   video.scale_type = OBS_SCALE_BICUBIC;
 
@@ -262,11 +271,18 @@ obs_source_t *Recorder::create_video_source(obs_data_t *video, std::string &erro
     OBSDataAutoRelease settings = obs_data_create();
     obs_data_set_int(settings, "method", method);
     if (monitor) {
-      const std::string device =
-          monitor_device(to_hwnd(obs_data_get_int(video, "hwnd")), obs_data_get_int(video, "monitor"));
+      const HMONITOR handle = pick_monitor(to_hwnd(obs_data_get_int(video, "hwnd")), obs_data_get_int(video, "monitor"));
+      const std::string device = gdi_name(handle);
       if (device.empty()) {
         error = "no monitor found";
         return nullptr;
+      }
+      copy_refusal_ = method == kMethodDxgi ? screen_capture::render_device_refusal(handle) : S_OK;
+      if (FAILED(copy_refusal_)) {
+        obs_data_set_int(settings, "monitor", static_cast<long long>(reinterpret_cast<intptr_t>(handle)));
+        obs_data_set_bool(settings, "cursor", true);
+        obs_data_set_int(settings, "fps", fps_);
+        return obs_source_create(screen_capture::kSourceId, "monitor", settings, nullptr);
       }
       obs_data_set_string(settings, "monitor_id", device.c_str());
       obs_data_set_bool(settings, "capture_cursor", true);
@@ -317,7 +333,8 @@ bool Recorder::use_video_source(obs_data_t *video, const char *reason, std::stri
   obs_sceneitem_set_bounds(item, &bounds);
 
   const char *id = obs_source_get_id(source);
-  const bool screen = strcmp(id, "monitor_capture") == 0;
+  const bool copied = strcmp(id, screen_capture::kSourceId) == 0;
+  const bool screen = copied || strcmp(id, "monitor_capture") == 0;
   if (screen) {
     const long long hwnd = obs_data_get_int(video, "hwnd");
     game_window_ = hwnd ? to_hwnd(hwnd) : find_game_window();
@@ -355,7 +372,13 @@ bool Recorder::use_video_source(obs_data_t *video, const char *reason, std::stri
     obs_data_set_bool(event, "border", !wgc_border::removable());
   }
   obs_data_set_string(event, "reason", reason);
-  if (screen) {
+  if (copied) {
+    // OBS cannot duplicate this screen from its render GPU: frames come from the GPU that drives it, via the CPU.
+    char refusal[16];
+    snprintf(refusal, sizeof(refusal), "%08lX", static_cast<unsigned long>(copy_refusal_));
+    obs_data_set_bool(event, "copy", true);
+    obs_data_set_string(event, "refusal", refusal);
+  } else if (screen) {
     obs_data_set_string(event, "monitor", obs_data_get_string(settings, "monitor_id"));
   }
   protocol::send(event);

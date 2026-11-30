@@ -73,6 +73,8 @@ class Recorder {
   capture_rules::FocusGate gate_;
   capture_rules::StallWatch stall_;
   bool retry_hidden_ = false;
+  // Why the screen capture copies through the CPU (screen_capture::render_device_refusal), S_OK otherwise.
+  HRESULT copy_refusal_ = S_OK;
 
   // game_capture's hook budget, and the source that replaces it once spent.
   std::atomic<bool> ever_hooked_ = false;
