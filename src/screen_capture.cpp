@@ -177,11 +177,10 @@ class Capture {
         // frame rate, whatever the screen refresh rate.
         const uint64_t now = os_gettime_ns();
         if ((info.LastPresentTime.QuadPart != 0 && now - last_copy_ns_ >= min_interval_ns_ * 9 / 10) || fresh_) {
-          fresh_ = false;
           last_copy_ns_ = now;
           ComPtr<ID3D11Texture2D> texture;
-          if (SUCCEEDED(resource.As(&texture))) {
-            copy(texture.Get());
+          if (SUCCEEDED(resource.As(&texture)) && copy(texture.Get())) {
+            fresh_ = false;
           }
         }
         duplication_->ReleaseFrame();
@@ -196,9 +195,14 @@ class Capture {
     return stop_;
   }
 
-  void copy(ID3D11Texture2D *texture) {
+  // False when the frame was not copied.
+  bool copy(ID3D11Texture2D *texture) {
     D3D11_TEXTURE2D_DESC desc;
     texture->GetDesc(&desc);
+    // On an HDR screen the first frame can come in 16-bit float although only BGRA was asked for: skipped.
+    if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+      return false;
+    }
     if (!staging_ || desc.Width != width_ || desc.Height != height_) {
       D3D11_TEXTURE2D_DESC staging = desc;
       staging.Usage = D3D11_USAGE_STAGING;
@@ -210,7 +214,7 @@ class Capture {
       staging_.Reset();
       if (FAILED(device_->CreateTexture2D(&staging, nullptr, &staging_)) || !make_bitmap(desc.Width, desc.Height)) {
         staging_.Reset();
-        return;
+        return false;
       }
       width_ = desc.Width;
       height_ = desc.Height;
@@ -218,7 +222,7 @@ class Capture {
     context_->CopyResource(staging_.Get(), texture);
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-      return;
+      return false;
     }
     const uint32_t row = width_ * 4;
     for (uint32_t y = 0; y < height_; y++) {
@@ -240,6 +244,7 @@ class Capture {
     if (active_) {
       obs_source_output_video(source_, &frame);
     }
+    return true;
   }
 
   // A DIB the frame is copied into, so GDI can draw any cursor (color, monochrome, animated) over it.
