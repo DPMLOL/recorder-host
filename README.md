@@ -46,7 +46,9 @@ Commands (`id` is echoed back on replies and errors):
   `fallback?` (another `video` object), without stopping the outputs. Without a budget it waits forever.
 - `window`: window_capture of `window?` (same form and default), cursor included. `method?` 2 = WGC (default), 1 = BitBlt.
 - `monitor`: monitor_capture of the monitor holding `hwnd?` (the game window, signed 64-bit), else `monitor?` (an
-  HMONITOR, signed 64-bit), else the primary one. `method?` 1 = DXGI (default), 2 = WGC. Cursor included.
+  HMONITOR; its low 32 bits are used, so a zero-extended handle works too), else the primary one. `method?` 1 = DXGI
+  (default), 2 = WGC. Cursor included. When the game sits on another screen for 2 s (moved, or its screen plugged back
+  in under a new handle), the capture is rebuilt there (`source` with reason `monitor_changed`).
   The screen is shown only while `hwnd` (or, without it, League's window) is in front and not minimized, and only 400 ms
   after it came back; otherwise the frame is black and the capture is stopped. An unknown window counts as not in front.
   Shown without any frame for 3 s is a stall (desktop duplication can deliver nothing after a screen wakes up, until
@@ -73,7 +75,7 @@ segment can be longer than `seconds`.
 returns — no remux. If it cannot start, a `warning` is sent and the ring still records.
 
 Other events: `ready`, `started`, `source {source, method: "hook" | "wgc" | "dxgi" | "bitblt", reason: "start" |
-"hook_timeout" | "requested", monitor?, border?, copy?, refusal?}` (each time a source goes on screen; `border` with WGC only, true when Windows still draws the yellow border), `masked {masked}` (screen capture hidden or
+"hook_timeout" | "requested" | "monitor_changed", monitor?, border?, copy?, refusal?}` (each time a source goes on screen; `monitor` = the screen's GDI name; `border` with WGC only, true when Windows still draws the yellow border), `masked {masked}` (screen capture hidden or
 shown), `stalled {stalled}` (screen capture delivering no frame, or again), `hook_timeout {fallback}`, `hooked {title, class, executable}`, `unhooked`, `levels {levels: {trackId: peakDb}}`
 (4x/s while tracks are open), `output_stopped {output, code, error?}` (a non-zero code outside `stop` means the output
 died), `anchor`, `warning {message}`, `error {cmd, id, message}`.

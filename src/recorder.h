@@ -44,6 +44,7 @@ class Recorder {
   obs_source_t *create_video_source(obs_data_t *video, std::string &error);
   bool use_video_source(obs_data_t *video, const char *reason, std::string &error);
   void stop_masking();
+  void follow_screen();
   static void on_mask_tick(void *param, float seconds);
   static const char *pick_video_encoder(const char *requested);
   bool start_output(OutputSlot &slot, const char *type, obs_data_t *settings, std::string &error);
@@ -73,6 +74,11 @@ class Recorder {
   capture_rules::FocusGate gate_;
   capture_rules::StallWatch stall_;
   bool retry_hidden_ = false;
+  // The screen being captured and the request it came from, rebuilt on the game's screen when that changes.
+  HMONITOR screen_monitor_ = nullptr;
+  OBSDataAutoRelease screen_video_;
+  capture_rules::ScreenFollow follow_;
+  bool follow_failed_ = false;
   // Why the screen capture copies through the CPU (screen_capture::render_device_refusal), S_OK otherwise.
   HRESULT copy_refusal_ = S_OK;
 

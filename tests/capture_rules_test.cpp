@@ -71,12 +71,30 @@ void stall_watch() {
   check(masked.update(true, true, 7200) == Action::recovered, "showing again recreated the capture, and it works");
 }
 
+void screen_follow() {
+  capture_rules::ScreenFollow follow;
+  check(!follow.update(false, 0), "same screen: stays");
+  check(!follow.update(true, 1000), "another screen: waits");
+  check(!follow.update(true, 2999), "not before the delay");
+  check(follow.update(true, 3000), "moves once the other screen held");
+  check(!follow.update(true, 3100), "the move restarts the wait");
+
+  // A display change that settles back never moves the capture.
+  capture_rules::ScreenFollow flicker;
+  check(!flicker.update(true, 0), "flicker starts");
+  check(!flicker.update(false, 1500), "back on the captured screen");
+  check(!flicker.update(true, 2000), "flicker again: the wait restarts");
+  check(!flicker.update(true, 3999), "restarted wait not elapsed");
+  check(flicker.update(true, 4000), "restarted wait elapsed");
+}
+
 }  // namespace
 
 int main() {
   focus_gate();
   hook_budget();
   stall_watch();
+  screen_follow();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

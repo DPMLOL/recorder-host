@@ -56,14 +56,25 @@ HWND find_game_window() {
   return FindWindowW(L"RiotWindowClass", nullptr);
 }
 
-// The screen holding the game, else the one the app named, else the primary one.
+// Monitor handles only carry 32 bits, sign-extended: one with the high bit set can reach us zero-extended.
+HMONITOR to_hmonitor(long long value) {
+  return reinterpret_cast<HMONITOR>(static_cast<intptr_t>(static_cast<int32_t>(static_cast<uint32_t>(value))));
+}
+
+bool monitor_exists(HMONITOR monitor) {
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  return monitor && GetMonitorInfoW(monitor, &info);
+}
+
+// The screen holding the game, else the one the app named if still plugged in, else the primary one.
 HMONITOR pick_monitor(HWND game, long long monitor_handle) {
   HMONITOR monitor = nullptr;
   if (game && IsWindow(game) && !IsIconic(game)) {
     monitor = MonitorFromWindow(game, MONITOR_DEFAULTTONULL);
   }
-  if (!monitor && monitor_handle) {
-    monitor = reinterpret_cast<HMONITOR>(static_cast<intptr_t>(monitor_handle));
+  if (!monitor && monitor_handle && monitor_exists(to_hmonitor(monitor_handle))) {
+    monitor = to_hmonitor(monitor_handle);
   }
   if (!monitor) {
     monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -277,6 +288,7 @@ obs_source_t *Recorder::create_video_source(obs_data_t *video, std::string &erro
         error = "no monitor found";
         return nullptr;
       }
+      screen_monitor_ = handle;
       copy_refusal_ = method == kMethodDxgi ? screen_capture::render_device_refusal(handle) : S_OK;
       if (FAILED(copy_refusal_)) {
         obs_data_set_int(settings, "monitor", static_cast<long long>(reinterpret_cast<intptr_t>(handle)));
@@ -324,6 +336,7 @@ bool Recorder::use_video_source(obs_data_t *video, const char *reason, std::stri
   ever_hooked_ = false;
   hook_timeout_ms_ = 0;
   fallback_video_ = nullptr;
+  screen_video_ = nullptr;
 
   OBSSceneAutoRelease scene = obs_scene_create_private("dpm");
   obs_sceneitem_t *item = obs_scene_add(scene, source);
@@ -342,6 +355,10 @@ bool Recorder::use_video_source(obs_data_t *video, const char *reason, std::stri
     gate_ = {};
     stall_ = {};
     retry_hidden_ = false;
+    follow_ = {};
+    follow_failed_ = false;
+    obs_data_addref(video);
+    screen_video_ = video;
     obs_sceneitem_set_visible(item, false);
   } else if (strcmp(id, "game_capture") == 0) {
     signal_handler_t *sh = obs_source_get_signal_handler(source);
@@ -378,8 +395,9 @@ bool Recorder::use_video_source(obs_data_t *video, const char *reason, std::stri
     snprintf(refusal, sizeof(refusal), "%08lX", static_cast<unsigned long>(copy_refusal_));
     obs_data_set_bool(event, "copy", true);
     obs_data_set_string(event, "refusal", refusal);
-  } else if (screen) {
-    obs_data_set_string(event, "monitor", obs_data_get_string(settings, "monitor_id"));
+  }
+  if (screen) {
+    obs_data_set_string(event, "monitor", gdi_name(screen_monitor_).c_str());
   }
   protocol::send(event);
   if (screen) {
@@ -469,8 +487,11 @@ void Recorder::set_source(long long id, obs_data_t *params) {
 }
 
 void Recorder::poll() {
-  if (!video_source_ ||
-      !capture_rules::hook_expired(ever_hooked_, hook_started_ms_, now_ms(), hook_timeout_ms_)) {
+  if (!video_source_) {
+    return;
+  }
+  follow_screen();
+  if (!capture_rules::hook_expired(ever_hooked_, hook_started_ms_, now_ms(), hook_timeout_ms_)) {
     return;
   }
   hook_timeout_ms_ = 0;
@@ -488,6 +509,32 @@ void Recorder::poll() {
     OBSDataAutoRelease warning = obs_data_create();
     obs_data_set_string(warning, "event", "warning");
     obs_data_set_string(warning, "message", ("fallback source failed: " + error).c_str());
+    protocol::send(warning);
+  }
+}
+
+// The game moved to another screen, or its screen was unplugged and plugged back in under a new handle:
+// the capture is rebuilt on the screen the game is on now.
+void Recorder::follow_screen() {
+  if (!screen_video_) {
+    return;
+  }
+  const long long hwnd = obs_data_get_int(screen_video_, "hwnd");
+  const HMONITOR target = pick_monitor(hwnd ? to_hwnd(hwnd) : find_game_window(),
+                                       obs_data_get_int(screen_video_, "monitor"));
+  const bool elsewhere = target != screen_monitor_ || !monitor_exists(screen_monitor_);
+  if (!follow_.update(elsewhere, now_ms())) {
+    return;
+  }
+  obs_data_t *video = screen_video_;
+  obs_data_addref(video);
+  OBSDataAutoRelease owned(video);
+  std::string error;
+  if (!use_video_source(video, "monitor_changed", error) && !follow_failed_) {
+    follow_failed_ = true;
+    OBSDataAutoRelease warning = obs_data_create();
+    obs_data_set_string(warning, "event", "warning");
+    obs_data_set_string(warning, "message", ("cannot follow the game's screen: " + error).c_str());
     protocol::send(warning);
   }
 }
@@ -747,6 +794,7 @@ void Recorder::release_session() {
   video_item_ = nullptr;
   hook_timeout_ms_ = 0;
   fallback_video_ = nullptr;
+  screen_video_ = nullptr;
   file_changed_.Disconnect();
   hooked_.Disconnect();
   unhooked_.Disconnect();

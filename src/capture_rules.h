@@ -86,4 +86,30 @@ class StallWatch {
   double last_try_ms_ = 0;
 };
 
+// A screen capture follows the game to another screen, or to its screen plugged back in. Display changes flicker
+// for a moment, so the capture moves only once the new screen has held for kMoveAfterMs.
+constexpr double kMoveAfterMs = 2000;
+
+class ScreenFollow {
+ public:
+  // elsewhere: the screen to capture is not the captured one (or the captured one is gone).
+  bool update(bool elsewhere, double now_ms) {
+    if (!elsewhere) {
+      since_ms_ = -1;
+      return false;
+    }
+    if (since_ms_ < 0) {
+      since_ms_ = now_ms;
+    }
+    if (now_ms - since_ms_ < kMoveAfterMs) {
+      return false;
+    }
+    since_ms_ = -1;
+    return true;
+  }
+
+ private:
+  double since_ms_ = -1;
+};
+
 }  // namespace capture_rules
