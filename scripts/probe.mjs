@@ -75,14 +75,15 @@ h.on('exit', (code) => {
   }
   let wrong = 0;
   for (const f of segments) {
-    const r = spawnSync(ffmpeg, ['-hide_banner', '-i', join(outDir, f), '-vf', 'signalstats,metadata=print:key=lavfi.signalstats.YAVG', '-f', 'null', '-'], { encoding: 'utf8' });
+    const r = spawnSync(ffmpeg, ['-hide_banner', '-i', join(outDir, f), '-vf', 'signalstats,metadata=print', '-f', 'null', '-'], { encoding: 'utf8' });
     if (r.error) {
       console.error(`FAIL: cannot run ffmpeg (${ffmpeg}): ${r.error.message}`);
       process.exit(1);
     }
     const yavg = [...(r.stderr ?? '').matchAll(/YAVG=([\d.]+)/g)].map((m) => Number(m[1]));
     const mean = yavg.length ? yavg.reduce((a, b) => a + b, 0) / yavg.length : NaN;
-    console.log(`${f}: ${yavg.length} frames, mean YAVG ${mean.toFixed(1)}`);
+    const ymax = Math.max(...[...(r.stderr ?? '').matchAll(/YMAX=([\d.]+)/g)].map((m) => Number(m[1])));
+    console.log(`${f}: ${yavg.length} frames, mean YAVG ${mean.toFixed(1)}, YMAX ${ymax}`);
     const black = mean < 17;
     if (!yavg.length || black !== expectBlack) wrong++;
   }
