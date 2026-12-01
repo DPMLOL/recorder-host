@@ -281,6 +281,8 @@ obs_source_t *Recorder::create_video_source(obs_data_t *video, std::string &erro
     }
     OBSDataAutoRelease settings = obs_data_create();
     obs_data_set_int(settings, "method", method);
+    // The recording is SDR: on an HDR desktop, OBS scales by the screen's own SDR white instead of a fixed guess.
+    obs_data_set_bool(settings, "force_sdr", true);
     if (monitor) {
       const HMONITOR handle = pick_monitor(to_hwnd(obs_data_get_int(video, "hwnd")), obs_data_get_int(video, "monitor"));
       const std::string device = gdi_name(handle);
