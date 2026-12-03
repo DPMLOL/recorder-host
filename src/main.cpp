@@ -4,6 +4,7 @@
 #include <util/base.h>
 #include <windows.h>
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -97,7 +98,13 @@ int main() {
     std::string line;
     {
       std::unique_lock lock(queue_mutex);
-      queue_cv.wait(lock, [] { return !queue.empty() || input_closed; });
+      const bool woken = queue_cv.wait_for(lock, std::chrono::milliseconds(250),
+                                           [] { return !queue.empty() || input_closed; });
+      if (!woken) {
+        lock.unlock();
+        recorder.poll();
+        continue;
+      }
       if (queue.empty()) {
         break;
       }
