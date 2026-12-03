@@ -91,9 +91,8 @@ bool AudioTracks::create(obs_data_array_t *specs, std::string &error) {
 
 bool AudioTracks::create_encoders(std::string &error) {
   encoders_.clear();
-  if (tracks_.empty()) {
-    return true;
-  }
+  // Always at least the mix: OBS won't start an A/V output without an audio encoder, so audio off
+  // records a silent track.
   OBSDataAutoRelease aac = obs_data_create();
   obs_data_set_int(aac, "bitrate", 160);
   const std::vector<std::string> ids = track_ids();
@@ -139,11 +138,7 @@ bool AudioTracks::set_volume(const std::string &id, double volume) {
 }
 
 std::vector<std::string> AudioTracks::track_ids() const {
-  std::vector<std::string> ids;
-  if (tracks_.empty()) {
-    return ids;
-  }
-  ids.emplace_back("mix");
+  std::vector<std::string> ids{"mix"};
   for (const auto &track : tracks_) {
     ids.push_back(track->id);
   }
